@@ -3,7 +3,8 @@ import type {
 	Session,
 	Participant,
 	SubmitVoteRequest,
-	CreateSessionRequest
+	CreateSessionRequest,
+	Vote
 } from './types.js';
 
 export class DatabaseService {
@@ -14,13 +15,19 @@ export class DatabaseService {
 	}
 
 	async createSession(
-		session: CreateSessionRequest & { key: string }
+		session: CreateSessionRequest & { sessionKey: string }
 	): Promise<void> {
 		const result = await this.db
 			.prepare(
-				'INSERT INTO sessions (key, topic, description, stake) VALUES (?, ?, ?, ?) RETURNING id'
+				'INSERT INTO sessions (key, topic, description, stake, round_duration) VALUES (?, ?, ?, ?, ?) RETURNING id'
 			)
-			.bind(session.key, session.topic, session.description, session.stake)
+			.bind(
+				session.sessionKey,
+				session.topic,
+				session.description,
+				session.stake,
+				session.roundDuration
+			)
 			.first<{ id: number }>();
 
 		if (!result) {
@@ -53,7 +60,14 @@ export class DatabaseService {
 
 	async getSession(sessionKey: string): Promise<Session | null> {
 		const result = await this.db
-			.prepare('SELECT * FROM sessions WHERE key = ? LIMIT 1')
+			.prepare(
+				`
+				SELECT id, key, topic, description, stake, round_start_time AS roundStartTime, add_description_duration AS addDescriptionDuration, vote_duration AS voteDuration,confirm_duration AS confirmDuration
+				FROM sessions
+				WHERE key = ?
+				LIMIT 1
+				`
+			)
 			.bind(sessionKey)
 			.first<Session>();
 		return result || null;
@@ -90,15 +104,64 @@ export class DatabaseService {
 		}
 	}
 
-	async voteExists(sessionId: number, voterId: number): Promise<boolean> {
-		const { count } = await this.db
-			.prepare(
-				'SELECT COUNT(*) as count FROM votes WHERE session_id = ? AND voter_id = ?'
-			)
-			.bind(sessionId, voterId)
-			.first<{ count: number }>();
+	async voteExists(voterId: number): Promise<boolean> {
+		const result = await this.db
+			.prepare('SELECT id FROM votes WHERE voter_id = ? LIMIT 1')
+			.bind(voterId)
+			.first();
 
-		return count > 0;
+		return !!result;
+	}
+
+	async updateVote(vote: Vote): Promise<boolean> {
+		try {
+			const { success } = await this.db
+				.prepare(
+					`
+					UPDATE votes
+					SET share = ?, reason = ?
+					WHERE voter_id = ? AND recipient_id = ?
+					`
+				)
+				.bind(vote.share, vote.reason, vote.voterId, vote.recipientId)
+				.run();
+			return success;
+		} catch (error) {
+			console.error('Error updating vote:', error);
+			return false;
+		}
+	}
+
+	async updateSession(session: Session): Promise<boolean> {
+		try {
+			const { success } = await this.db
+				.prepare(
+					`
+					UPDATE sessions
+					SET round_start_time = ?
+					WHERE id = ?
+					`
+				)
+				.bind(session.roundStartTime, session.id)
+				.run();
+			return success;
+		} catch (error) {
+			console.error('Error updating session:', error);
+			return false;
+		}
+	}
+
+	async removeParticipant(participantId: number): Promise<boolean> {
+		try {
+			const { success } = await this.db
+				.prepare('DELETE FROM participants WHERE id = ?')
+				.bind(participantId)
+				.run();
+			return success;
+		} catch (error) {
+			console.error('Error deleting participant:', error);
+			return false;
+		}
 	}
 
 	async updateParticipant(participant: Participant): Promise<boolean> {
@@ -133,14 +196,7 @@ export class DatabaseService {
 		}
 	}
 
-	async getVotes(sessionId: number): Promise<
-		Array<{
-			voterId: number;
-			recipientId: number;
-			share: number;
-			reason: string;
-		}>
-	> {
+	async getVotes(sessionId: number): Promise<Array<Vote>> {
 		const { results } = await this.db
 			.prepare(
 				`

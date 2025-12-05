@@ -7,9 +7,10 @@
 		topic: '',
 		description: '',
 		stake: null,
+		roundDuration: 1440,
 		participants: [
-			{ name: '', roleWeight: null, pppWeight: null },
-			{ name: '', roleWeight: null, pppWeight: null }
+			{ name: '', roleWeight: 1, pppWeight: 1 },
+			{ name: '', roleWeight: 1, pppWeight: 1 }
 		]
 	};
 
@@ -20,8 +21,9 @@
 		id: number;
 		topic: string;
 		description: string;
+		roundStartTime: number;
+		roundDuration: number;
 		stake: number;
-		confirmed: boolean;
 		participants: {
 			id: number;
 			name: string;
@@ -43,7 +45,7 @@
 		id: number;
 		description?: string;
 		reasons?: string[];
-		confirmed: boolean;
+		confirmed?: boolean;
 	} | null = null;
 
 	$: totalAllocatedShares =
@@ -53,9 +55,26 @@
 	let message = '';
 	let messageType: 'success' | 'error' = 'success';
 
+	let now = Date.now();
+
+	function getTime(time: number, currentNow: number) {
+		const target = new Date(time).getTime();
+		const totalSeconds = Math.max(0, Math.floor((target - currentNow) / 1000));
+		const h = String(Math.floor(totalSeconds / 3600)).padStart(2, '0');
+		const m = String(Math.floor((totalSeconds % 3600) / 60)).padStart(2, '0');
+		const s = String(totalSeconds % 60).padStart(2, '0');
+		return `${h}h ${m}m ${s}s`;
+	}
+
 	onMount(() => {
 		const queryParams = new URLSearchParams(window.location.search);
 		if ((sessionKey = queryParams.get('sessionKey'))) viewSession();
+
+		const timer = setInterval(() => {
+			now = Date.now();
+		}, 1000);
+
+		return () => clearInterval(timer);
 	});
 
 	function distributeEqually() {
@@ -79,7 +98,7 @@
 	function addParticipant() {
 		newSession.participants = [
 			...newSession.participants,
-			{ name: '', roleWeight: null, pppWeight: null }
+			{ name: '', roleWeight: 1, pppWeight: 1 }
 		];
 	}
 
@@ -110,12 +129,7 @@
 		fetch(`/api/${sessionKey}`, {
 			method: 'PATCH',
 			headers,
-			body: JSON.stringify({
-				...currentParticipant,
-				description: currentParticipant.description
-					? currentParticipant.description
-					: null
-			})
+			body: JSON.stringify(currentParticipant)
 		})
 			.then(async (response) => {
 				if (response.ok) {
@@ -341,6 +355,14 @@
 					class="input"
 				/>
 
+				<input
+					bind:value={newSession.roundDuration}
+					type="number"
+					step="1"
+					placeholder="Round duration"
+					class="input horizontal-flex-item"
+				/>
+
 				<h3>Participants</h3>
 				<ul>
 					{#each newSession.participants as participant}
@@ -407,8 +429,21 @@
 				</p>
 				<p>
 					<strong>Status:</strong>
-					{currentSession.confirmed ? 'Ended' : 'Ongoing'}
+					{#if currentSession.participants.every((p) => p.)}
+						Session ended.
+					{:else}
+						{#if currentSession.round == 0}
+							Add your description
+						{:else if currentSession.round == 1}
+							Vote
+						{:else}
+							Confirm shares
+						{/if}
+						until it ends in
+						<strong>{getTime(currentSession.roundDuration, now)}</strong>
+					{/if}
 				</p>
+
 				<h3>Participants ({currentSession.participants.length})</h3>
 				<ul>
 					{#each currentSession.participants as participant}
@@ -432,7 +467,7 @@
 									</ul>
 								{/if}
 							{:else if allDescriptionsSubmitted && currentParticipant}
-								<div id="share-inputs">
+								<div id="horizontal-flex">
 									<input
 										bind:value={participant.share}
 										on:input={() => {
@@ -443,7 +478,7 @@
 										step="0.01"
 										min="0"
 										placeholder="Share"
-										class="share-input"
+										class="horizontal-flex-item"
 									/>
 
 									<input
@@ -460,7 +495,7 @@
 										step="0.01"
 										min="0"
 										placeholder="Percentage"
-										class="share-input"
+										class="horizontal-flex-item"
 									/>
 								</div>
 								<textarea bind:value={participant.reason} placeholder="Reason"
@@ -468,7 +503,7 @@
 							{:else if participant.voted}
 								<p><strong>Voted:</strong> Yes</p>
 							{/if}
-							{#if !currentSession.confirmed && !currentParticipant && (adminToken || !participant.description || !participant.voted)}
+							{#if currentSession.confirmTime != currentSession.startTime && !currentParticipant && (adminToken || !participant.description || (allDescriptionsSubmitted && !participant.voted))}
 								<button on:click={() => selectParticipant(participant)}>
 									This is me
 								</button>
@@ -479,8 +514,16 @@
 									placeholder="Description"
 									class="input"
 								></textarea>
-								<button on:click={() => updateCurrentParticipant()}
-									>Submit</button
+								<button
+									on:click={() => {
+										currentParticipant = {
+											...currentParticipant,
+											description: currentParticipant.description
+												? currentParticipant.description
+												: null
+										};
+										updateCurrentParticipant();
+									}}>Submit</button
 								>
 							{/if}
 						</li>
@@ -489,14 +532,19 @@
 				{#if currentParticipant?.reasons}
 					{#if !adminToken}
 						<button
-							on:click={() =>
-								(currentParticipant.confirmed = true) &&
-								updateCurrentParticipant()}>Confirm shares</button
+							on:click={() => {
+								currentParticipant = {
+									id: currentParticipant.id,
+									confirmed: true
+								};
+
+								updateCurrentParticipant();
+							}}>Confirm shares</button
 						>
 					{/if}
-				{:else if currentParticipant}
+				{:else if currentParticipant && allDescriptionsSubmitted}
 					{#if totalAllocatedShares == currentSession.stake}
-						<button on:click={submitVote}>Submit Vote</button>
+						<button on:click={submitVote}>Submit vote</button>
 					{:else}
 						<p>
 							Total allocated shares must equal the stake to submit the vote.
@@ -640,12 +688,13 @@
 		}
 	}
 
-	#share-inputs {
+	#horizontal-flex {
 		display: flex;
 		gap: 0.5rem;
 		flex-wrap: wrap;
+		align-items: center;
 
-		.share-input {
+		.horizontal-flex-item {
 			flex: 1;
 		}
 	}

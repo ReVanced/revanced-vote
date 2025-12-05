@@ -4,6 +4,8 @@ export interface Session {
 	topic: string;
 	description: string;
 	stake: number;
+	roundStartTime: string;
+	roundDuration: number;
 }
 
 export interface Participant {
@@ -19,6 +21,7 @@ export interface CreateSessionRequest {
 	topic: string;
 	description: string;
 	stake: number;
+	roundDuration: number;
 	participants: Array<{
 		name: string;
 		roleWeight: number;
@@ -33,4 +36,11 @@ export interface SubmitVoteRequest {
 		share: number;
 		reason: string;
 	}>;
+}
+
+export interface Vote {
+	voterId: number;
+	recipientId: number;
+	share: number;
+	reason: string;
 }

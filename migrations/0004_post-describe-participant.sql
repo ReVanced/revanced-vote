@@ -1,5 +1,3 @@
-PRAGMA foreign_keys=off;
-
 CREATE TABLE participants_migration (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -13,8 +11,10 @@ INSERT INTO participants_migration (id, session_id, name, description, role_weig
 SELECT id, session_id, name, description, role_weight, currency_weight
 FROM participants;
 
+PRAGMA foreign_keys = OFF;
+
 DROP TABLE participants;
 
-ALTER TABLE participants_migration RENAME TO participants;
+PRAGMA foreign_keys = ON;
 
-PRAGMA foreign_keys=on;
+ALTER TABLE participants_migration RENAME TO participants;

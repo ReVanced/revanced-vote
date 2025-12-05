@@ -37,11 +37,8 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
 		const db = new DatabaseService(platform.env.DB);
 		await db.createSession({
-			key: sessionKey,
-			topic: body.topic,
-			description: body.description,
-			stake: body.stake,
-			participants: body.participants
+			sessionKey,
+			...body
 		});
 
 		return json(sessionKey);

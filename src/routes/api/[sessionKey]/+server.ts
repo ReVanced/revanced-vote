@@ -2,12 +2,13 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { DatabaseService } from '$lib/database';
 import { badRequestError, notFoundError, unauthorizedError } from '$lib/utils';
-import type { Participant, SubmitVoteRequest } from '$lib/types';
+import type { Participant, SubmitVoteRequest, Vote } from '$lib/types';
 
 export const GET: RequestHandler = async ({ params, request, platform }) => {
 	try {
 		const token = request.headers.get('x-admin-token');
-		if (token && token != platform.env.ADMIN_TOKEN) {
+		const isAdmin = token === platform.env.ADMIN_TOKEN;
+		if (token && !isAdmin) {
 			unauthorizedError();
 		}
 
@@ -26,10 +27,109 @@ export const GET: RequestHandler = async ({ params, request, platform }) => {
 
 		const sessionId = session.id;
 
-		const votes = await db.getVotes(sessionId);
-		const participants = await db.getParticipants(sessionId);
+		let votes = await db.getVotes(sessionId);
+		let participants = await db.getParticipants(sessionId);
 
-		if (!token) {
+		const roundStartTimeDateTime = new Date(
+			session.roundStartTime.replace(' ', 'T') + 'Z'
+		).getTime();
+		
+		const getSessionTime = (durationMinutes: number) =>
+			new Date(roundStartTimeDateTime + durationMinutes * 60 * 1000).getTime();
+
+		const returnSession = {
+			topic: session.topic,
+			description: session.description,
+			stake: session.stake,
+			startTime: roundStartTimeDateTime,
+			roundStartTime: session.roundStartTime,
+			roundDuration: session.roundDuration
+		};
+
+		function removeParticipants(condition: (p: Participant) => Boolean) {
+			const toRemove = participants.filter(condition);
+			if (toRemove.length === 0) return Promise.resolve([]);
+			const removeIds = new Set(toRemove.map((p) => p.id));
+			const removeStatements = toRemove.map((p) => db.removeParticipant(p.id));
+			// Actually remove from local array
+			participants = participants.filter((p) => !removeIds.has(p.id));
+			return Promise.all(removeStatements);
+		}
+
+		const now = new Date().getTime();
+
+		if (
+			now > returnSession.addDescriptionTime &&
+			returnSession.addDescriptionTime != returnSession.startTime
+		) {
+			returnSession.addDescriptionTime = returnSession.startTime;
+			db.updateSession({
+				...session,
+				addDescriptionDuration: 0
+			});
+
+			await removeParticipants((p) => !p.description);
+		}
+
+		if (
+			now > returnSession.voteTime &&
+			returnSession.voteTime != returnSession.startTime
+		) {
+			returnSession.voteTime = returnSession.startTime;
+			db.updateSession({
+				...session,
+				voteDuration: 0
+			});
+
+			const nonVoters = new Set(
+				participants.filter((p) => !votes.some((v) => v.voterId === p.id))
+			);
+			await removeParticipants((p) => nonVoters.has(p));
+
+			const voterIds = new Set(participants.map((p) => p.id));
+
+			const votesByVoter = new Map<number, Vote[]>();
+			for (const vote of votes) {
+				if (!voterIds.has(vote.recipientId)) continue;
+				if (!votesByVoter.has(vote.voterId)) votesByVoter.set(vote.voterId, []);
+				votesByVoter.get(vote.voterId)!.push(vote);
+			}
+
+			for (const votes of votesByVoter.values()) {
+				const totalShare = votes.reduce((acc, v) => acc + v.share, 0);
+				if (totalShare === 0) continue;
+
+				for (const vote of votes) {
+					db.updateVote({
+						...vote,
+						share: (vote.share / totalShare) * 100,
+						reason:
+							vote.reason +
+							'Adjusted from ' +
+							vote.share +
+							' shares due to participant removal.'
+					});
+				}
+			}
+		}
+
+		if (
+			now > returnSession.confirmTime &&
+			returnSession.confirmTime != returnSession.startTime
+		) {
+			returnSession.confirmTime = returnSession.startTime;
+			db.updateSession({
+				...session,
+				confirmDuration: 0
+			});
+
+			const confirmStatements = participants
+				.filter((p) => !p.confirmed)
+				.map((p) => db.updateParticipant({ ...p, confirmed: true }));
+			await Promise.all(confirmStatements);
+		}
+
+		if (!isAdmin) {
 			const allVoted =
 				participants.length * (participants.length - 1) === votes.length;
 
@@ -37,14 +137,12 @@ export const GET: RequestHandler = async ({ params, request, platform }) => {
 				const allHaveDescriptions = participants.every((p) => p.description);
 
 				return json({
-					topic: session.topic,
-					description: session.description,
-					stake: session.stake,
+					...returnSession,
 					participants: participants.map((p) => ({
 						id: p.id,
 						name: p.name,
 						description: p.description
-							? token || allHaveDescriptions
+							? allHaveDescriptions
 								? p.description
 								: 'Submitted'
 							: null,
@@ -100,13 +198,8 @@ export const GET: RequestHandler = async ({ params, request, platform }) => {
 			reasons: p.reasons
 		}));
 
-		const allConfirmed = participants.every((p) => p.confirmed);
-
 		return json({
-			topic: session.topic,
-			description: session.description,
-			stake: session.stake,
-			confirmed: allConfirmed,
+			...returnSession,
 			participants: weightedParticipants
 		});
 	} catch (err) {
@@ -173,9 +266,7 @@ export const POST: RequestHandler = async ({ params, request, platform }) => {
 			badRequestError('Total shares must equal session stake');
 		}
 
-		const sessionId = session.id;
-
-		const hasVotedAlready = await db.voteExists(sessionId, voterId);
+		const hasVotedAlready = await db.voteExists(voterId);
 		if (hasVotedAlready) {
 			badRequestError('You have already voted in this session');
 		}
@@ -187,9 +278,21 @@ export const POST: RequestHandler = async ({ params, request, platform }) => {
 			badRequestError('One or more participants in the shares do not exist');
 		}
 
+		const sessionId = session.id;
+
 		const success = await db.submitVote(sessionId, vote);
 		if (!success) {
 			badRequestError('Failed to submit vote');
+		}
+
+		const votes = await db.getVotes(sessionId);
+		const allVoted =
+			votes.length === participants.length * (participants.length - 1);
+		if (allVoted) {
+			db.updateSession({
+				...session,
+				voteDuration: 0
+			});
 		}
 
 		return json({ success: true });
@@ -205,7 +308,8 @@ export const POST: RequestHandler = async ({ params, request, platform }) => {
 export const PATCH: RequestHandler = async ({ params, request, platform }) => {
 	try {
 		const token = request.headers.get('x-admin-token');
-		if (token && token != platform.env.ADMIN_TOKEN) {
+		const isAdmin = token === platform.env.ADMIN_TOKEN;
+		if (token && !isAdmin) {
 			unauthorizedError();
 		}
 
@@ -236,19 +340,42 @@ export const PATCH: RequestHandler = async ({ params, request, platform }) => {
 		const updatedParticipant: Participant = { ...existing };
 
 		if (updateParticipant.description !== undefined) {
-			if (!token && existing.description != existing.description) {
+			if (
+				!isAdmin &&
+				(updateParticipant.description == null || existing.description != null)
+			) {
 				unauthorizedError();
 			}
 
 			updatedParticipant.description = updateParticipant.description;
+
+			const allDescription = participants
+				.filter((p) => p.id !== updatedParticipant.id)
+				.every((p) => p.description);
+			if (allDescription && updatedParticipant.description) {
+				db.updateSession({
+					...session,
+					addDescriptionDuration: 0
+				});
+			}
 		}
 
 		if (updateParticipant.confirmed !== undefined) {
-			if (!token && updateParticipant.confirmed == false) {
+			if (!isAdmin && updateParticipant.confirmed == false) {
 				unauthorizedError();
 			}
 
 			updatedParticipant.confirmed = updateParticipant.confirmed;
+
+			const allConfirmed = participants
+				.filter((p) => p.id !== updatedParticipant.id)
+				.every((p) => p.confirmed);
+			if (allConfirmed && updatedParticipant.confirmed) {
+				db.updateSession({
+					...session,
+					confirmDuration: 0
+				});
+			}
 		}
 
 		const success = await db.updateParticipant(updatedParticipant);
