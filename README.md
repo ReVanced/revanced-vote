@@ -112,9 +112,9 @@ Follow the steps below to build ReVanced Vote:
    - `pnpm db:migration:create <migration-name>` to create a new database migration
    - `pnpm db:migration:apply` to apply the database migrations
 
-## 📜 Licence
+## 📜 License
 
-ReVanced Vote is licensed under the AGPLv3 licence. Please see the [licence file](LICENSE) for more information.
+ReVanced Vote is licensed under the AGPLv3 licence. Please see the [license file](LICENSE) for more information.
 [tl;dr](https://www.tldrlegal.com/license/gnu-affero-general-public-license-v3-agpl-3-0) you may copy, distribute and
 modify ReVanced Vote as long as you track changes/dates in source files.
 Any modifications to ReVanced Vote must also be made available under the GPL along with build & install instructions.
